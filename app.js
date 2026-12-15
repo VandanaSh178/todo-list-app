@@ -1,4 +1,4 @@
-// JavaScript to make the to-do app interactive
+// Interactive to-do list with persistent tasks, filters, priorities and focus timers.
 
 const taskForm = document.getElementById("taskForm");
 const taskInput = document.getElementById("taskInput");
@@ -9,159 +9,229 @@ const statsNumber = document.getElementById("numbers");
 const toggleThemeBtn = document.getElementById("toggleTheme");
 const filterButtons = document.querySelectorAll(".filter-btn");
 
-let tasks = [];
+const STORAGE_KEY = "todoTasks";
+const THEME_KEY = "theme";
+const DEFAULT_DURATION = 25 * 60;
 let filter = "all";
-let timerIntervals = {};
-let confettiFired = false;
+const timerIntervals = new Map();
 
-// Load tasks from localStorage
-const savedTasks = localStorage.getItem("todoTasks");
-if (savedTasks) {
-  tasks = JSON.parse(savedTasks);
+function createId() {
+  return globalThis.crypto?.randomUUID?.() ??
+    `task-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-// Load saved theme
-const savedTheme = localStorage.getItem("theme");
-if (savedTheme === "light") {
-  document.body.classList.add("light-theme");
-}
+function loadTasks() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+    if (!Array.isArray(saved)) return [];
 
-// Add task
-taskForm.addEventListener("submit", function (e) {
-  e.preventDefault();
-  const taskText = taskInput.value.trim();
-  const priority = prioritySelect.value;
-
-  if (taskText !== "") {
-    tasks.push({
-      text: taskText,
-      completed: false,
-      priority: priority,
-      duration: 1500,
-      timeLeft: 1500,
-      timerRunning: false,
-    });
-    taskInput.value = "";
-    prioritySelect.value = "medium";
-    renderTasks();
+    return saved
+      .filter(task => task && typeof task.text === "string")
+      .map(task => ({
+        id: task.id || createId(),
+        text: task.text,
+        completed: Boolean(task.completed),
+        priority: ["low", "medium", "high"].includes(task.priority)
+          ? task.priority
+          : "medium",
+        duration: Number.isFinite(task.duration) && task.duration > 0
+          ? task.duration
+          : DEFAULT_DURATION,
+        timeLeft: Number.isFinite(task.timeLeft)
+          ? Math.max(0, task.timeLeft)
+          : DEFAULT_DURATION,
+        timerRunning: false,
+      }));
+  } catch (error) {
+    console.warn("Could not load saved tasks:", error);
+    return [];
   }
-});
-
-// Toggle task completion or delete task
-function handleTaskAction(e, index) {
-  if (e.target.type === "checkbox") {
-    tasks[index].completed = e.target.checked;
-  } else if (e.target.classList.contains("delete-btn")) {
-    clearInterval(timerIntervals[index]);
-    delete timerIntervals[index];
-    tasks.splice(index, 1);
-  }
-  renderTasks();
 }
 
-// Filter tasks
-filterButtons.forEach(btn => {
-  btn.addEventListener("click", () => {
-    filter = btn.dataset.filter;
-    renderTasks();
-  });
-});
+let tasks = loadTasks();
 
-// Toggle theme
-toggleThemeBtn.addEventListener("click", () => {
-  document.body.classList.toggle("light-theme");
-  const currentTheme = document.body.classList.contains("light-theme") ? "light" : "dark";
-  localStorage.setItem("theme", currentTheme);
-});
+function saveTasks() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
+}
 
-// Render task list
+function stopTimer(task) {
+  const interval = timerIntervals.get(task.id);
+  if (interval) clearInterval(interval);
+  timerIntervals.delete(task.id);
+  task.timerRunning = false;
+}
+
+function formatTime(seconds) {
+  const minutes = Math.floor(seconds / 60).toString().padStart(2, "0");
+  const remainingSeconds = (seconds % 60).toString().padStart(2, "0");
+  return `${minutes}:${remainingSeconds}`;
+}
+
+function createTaskElement(task) {
+  const item = document.createElement("li");
+  item.dataset.taskId = task.id;
+  if (task.completed) item.classList.add("completed");
+
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.checked = task.completed;
+  checkbox.setAttribute("aria-label", `Mark ${task.text} as completed`);
+
+  const title = document.createElement("span");
+  title.textContent = task.text;
+
+  const priority = document.createElement("span");
+  priority.className = `priority-badge ${task.priority}`;
+  priority.textContent = task.priority;
+
+  const timer = document.createElement("span");
+  timer.className = "timer";
+  timer.textContent = formatTime(task.timeLeft);
+
+  const timerButton = document.createElement("button");
+  timerButton.type = "button";
+  timerButton.className = "start-timer";
+  timerButton.textContent = task.timerRunning ? "⏸️" : "▶️";
+  timerButton.setAttribute("aria-label", task.timerRunning ? "Pause timer" : "Start timer");
+
+  const deleteButton = document.createElement("button");
+  deleteButton.type = "button";
+  deleteButton.className = "delete-btn";
+  deleteButton.textContent = "×";
+  deleteButton.setAttribute("aria-label", `Delete ${task.text}`);
+
+  item.append(checkbox, title, priority, timer, timerButton, deleteButton);
+  return item;
+}
+
 function renderTasks() {
-  taskList.innerHTML = "";
-
-  let filteredTasks = tasks;
-  if (filter === "completed") {
-    filteredTasks = tasks.filter(task => task.completed);
-  } else if (filter === "pending") {
-    filteredTasks = tasks.filter(task => !task.completed);
-  }
-
-  filteredTasks.forEach((task, index) => {
-    const li = document.createElement("li");
-    if (task.completed) li.classList.add("completed");
-
-    li.innerHTML = `
-      <input type="checkbox" ${task.completed ? "checked" : ""}>
-      <span>${task.text}</span>
-      <span class="priority-badge ${task.priority}">${task.priority}</span>
-      <span class="timer" id="timer-${index}">${formatTime(task.timeLeft)}</span>
-      <button class="start-timer" data-index="${index}">▶️</button>
-      <button class="delete-btn">&times;</button>
-    `;
-
-    li.querySelector("input").addEventListener("change", (e) => handleTaskAction(e, index));
-    li.querySelector(".delete-btn").addEventListener("click", (e) => handleTaskAction(e, index));
-    li.querySelector(".start-timer").addEventListener("click", () => toggleTimer(index));
-
-    taskList.appendChild(li);
+  const visibleTasks = tasks.filter(task => {
+    if (filter === "completed") return task.completed;
+    if (filter === "pending") return !task.completed;
+    return true;
   });
 
+  const fragment = document.createDocumentFragment();
+  visibleTasks.forEach(task => fragment.append(createTaskElement(task)));
+  taskList.replaceChildren(fragment);
   updateStats();
-  localStorage.setItem("todoTasks", JSON.stringify(tasks));
+  saveTasks();
 }
 
-// Update progress and stats
 function updateStats() {
-  const total = tasks.length;
   const completed = tasks.filter(task => task.completed).length;
+  const total = tasks.length;
   const percentage = total === 0 ? 0 : (completed / total) * 100;
 
   statsNumber.textContent = `${completed} / ${total}`;
   progressBar.style.width = `${percentage}%`;
-
-  if (percentage === 100 && total > 0 && !confettiFired) {
-    confettiFired = true;
-    fireConfetti();
-  } else if (percentage < 100) {
-    confettiFired = false;
-  }
+  progressBar.setAttribute("role", "progressbar");
+  progressBar.setAttribute("aria-valuemin", "0");
+  progressBar.setAttribute("aria-valuemax", "100");
+  progressBar.setAttribute("aria-valuenow", String(Math.round(percentage)));
 }
 
-function fireConfetti() {
-  confetti({
-    particleCount: 100,
-    spread: 70,
-    origin: { y: 0.6 },
-    colors: ['#00ff99', '#ff33cc', '#3333ff', '#ffff00']
-  });
-}
-
-function formatTime(seconds) {
-  const min = Math.floor(seconds / 60).toString().padStart(2, "0");
-  const sec = (seconds % 60).toString().padStart(2, "0");
-  return `${min}:${sec}`;
-}
-
-function toggleTimer(index) {
-  const task = tasks[index];
+function toggleTimer(task) {
+  if (task.completed || task.timeLeft <= 0) return;
 
   if (task.timerRunning) {
-    clearInterval(timerIntervals[index]);
-    task.timerRunning = false;
-  } else {
-    task.timerRunning = true;
-    timerIntervals[index] = setInterval(() => {
-      if (task.timeLeft > 0) {
-        task.timeLeft--;
-        document.getElementById(`timer-${index}`).textContent = formatTime(task.timeLeft);
-        localStorage.setItem("todoTasks", JSON.stringify(tasks));
-      } else {
-        clearInterval(timerIntervals[index]);
-        task.timerRunning = false;
-        alert(`⏰ Time's up for: "${task.text}"`);
-      }
-    }, 1000);
+    stopTimer(task);
+    renderTasks();
+    return;
   }
+
+  task.timerRunning = true;
+  const interval = setInterval(() => {
+    task.timeLeft = Math.max(0, task.timeLeft - 1);
+
+    const item = [...taskList.children].find(
+      element => element.dataset.taskId === task.id
+    );
+    const timerDisplay = item?.querySelector(".timer");
+    if (timerDisplay) timerDisplay.textContent = formatTime(task.timeLeft);
+
+    if (task.timeLeft === 0) {
+      stopTimer(task);
+      renderTasks();
+      alert(`⏰ Time's up for: "${task.text}"`);
+    } else {
+      saveTasks();
+    }
+  }, 1000);
+
+  timerIntervals.set(task.id, interval);
+  renderTasks();
 }
 
-// Initial render
+taskForm.addEventListener("submit", event => {
+  event.preventDefault();
+  const text = taskInput.value.trim();
+  if (!text) {
+    taskInput.focus();
+    return;
+  }
+
+  tasks.push({
+    id: createId(),
+    text,
+    completed: false,
+    priority: prioritySelect.value,
+    duration: DEFAULT_DURATION,
+    timeLeft: DEFAULT_DURATION,
+    timerRunning: false,
+  });
+
+  taskInput.value = "";
+  prioritySelect.value = "medium";
+  renderTasks();
+  taskInput.focus();
+});
+
+taskList.addEventListener("change", event => {
+  if (event.target.type !== "checkbox") return;
+  const item = event.target.closest("li[data-task-id]");
+  const task = tasks.find(entry => entry.id === item?.dataset.taskId);
+  if (!task) return;
+
+  task.completed = event.target.checked;
+  if (task.completed) stopTimer(task);
+  renderTasks();
+});
+
+taskList.addEventListener("click", event => {
+  const item = event.target.closest("li[data-task-id]");
+  if (!item) return;
+
+  const task = tasks.find(entry => entry.id === item.dataset.taskId);
+  if (!task) return;
+
+  if (event.target.closest(".delete-btn")) {
+    stopTimer(task);
+    tasks = tasks.filter(entry => entry.id !== task.id);
+    renderTasks();
+  } else if (event.target.closest(".start-timer")) {
+    toggleTimer(task);
+  }
+});
+
+filterButtons.forEach(button => {
+  button.addEventListener("click", () => {
+    filter = button.dataset.filter;
+    filterButtons.forEach(item => {
+      item.setAttribute("aria-pressed", String(item === button));
+    });
+    renderTasks();
+  });
+});
+
+toggleThemeBtn.addEventListener("click", () => {
+  document.body.classList.toggle("light-theme");
+  const theme = document.body.classList.contains("light-theme") ? "light" : "dark";
+  localStorage.setItem(THEME_KEY, theme);
+});
+
+if (localStorage.getItem(THEME_KEY) === "light") {
+  document.body.classList.add("light-theme");
+}
+
 renderTasks();
